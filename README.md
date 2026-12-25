@@ -28,23 +28,28 @@ gh auth login
 
 ## Install / run
 
-From source:
+Distributed directly from GitHub (no `npmjs.org` install required):
 
 ```bash
-node bin/pr-pulse.mjs
-```
+# Run directly without installing
+npx github:musaaak/pr-pulse
 
-Or link it locally:
+# Run a pinned release
+npx github:musaaak/pr-pulse#v0.2.0
 
-```bash
-npm link
+# Install globally from GitHub
+npm install -g github:musaaak/pr-pulse
 pr-pulse
 ```
 
-When published to npm:
+From source:
 
 ```bash
-npm install -g pr-pulse
+git clone https://github.com/musaaak/pr-pulse.git
+cd pr-pulse
+node bin/pr-pulse.mjs
+# or link it locally:
+npm link
 ```
 
 ## Example output
