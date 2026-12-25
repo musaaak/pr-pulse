@@ -12,6 +12,7 @@ const PULL_REQUEST_FIELDS = `
   isDraft
   mergeable
   reviewDecision
+  state
   repository {
     nameWithOwner
   }
@@ -36,11 +37,29 @@ const PULL_REQUEST_FIELDS = `
   }
 `;
 
-const VIEWER_QUERY = `
+const STATE_MAP = {
+  open: ['OPEN'],
+  merged: ['MERGED'],
+  closed: ['CLOSED'],
+  all: ['OPEN', 'CLOSED', 'MERGED'],
+};
+
+function resolveStates(state) {
+  const normalized = String(state ?? 'open').trim().toLowerCase();
+  const states = STATE_MAP[normalized];
+  if (!states) {
+    const allowed = Object.keys(STATE_MAP).join(', ');
+    throw new Error(`Invalid state: ${state}. Expected one of: ${allowed}.`);
+  }
+  return states;
+}
+
+function buildViewerQuery(statesLiteral) {
+  return `
 query($first: Int!, $after: String) {
   viewer {
     login
-    pullRequests(states: OPEN, first: $first, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pullRequests(states: [${statesLiteral}], first: $first, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo {
         hasNextPage
         endCursor
@@ -52,12 +71,14 @@ ${PULL_REQUEST_FIELDS}
   }
 }
 `;
+}
 
-const USER_QUERY = `
+function buildUserQuery(statesLiteral) {
+  return `
 query($login: String!, $first: Int!, $after: String) {
   user(login: $login) {
     login
-    pullRequests(states: OPEN, first: $first, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pullRequests(states: [${statesLiteral}], first: $first, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo {
         hasNextPage
         endCursor
@@ -69,6 +90,7 @@ ${PULL_REQUEST_FIELDS}
   }
 }
 `;
+}
 
 function clampLimit(value) {
   if (value == null) return DEFAULT_LIMIT;
@@ -86,10 +108,19 @@ function isAuthError(message) {
     text.includes('gh auth login') ||
     text.includes('not logged') ||
     text.includes('authentication') ||
+    text.includes('bad credentials') ||
     text.includes('http 401') ||
     text.includes('http 403') ||
+    text.includes('forbidden') ||
+    text.includes('permission') ||
+    text.includes('resource not accessible') ||
     text.includes('credentials')
   );
+}
+
+function isRateLimitError(message) {
+  const text = String(message ?? '').toLowerCase();
+  return text.includes('rate limit') || text.includes('abuse detection') || text.includes('secondary rate');
 }
 
 function formatGhError(error) {
@@ -103,9 +134,15 @@ function formatGhError(error) {
   const stdout = String(error?.stdout ?? '').trim();
   const message = stderr || stdout || String(error?.message ?? 'Unknown error');
 
+  if (isRateLimitError(message)) {
+    return new Error(
+      `GitHub API rate limit hit. Wait a bit and try again, or check \`gh auth status\` for the active account.\n${message}`,
+    );
+  }
+
   if (isAuthError(message)) {
     return new Error(
-      `GitHub CLI is not authenticated or lacks access. Run \`gh auth login\` and try again.\n${message}`,
+      `GitHub CLI is not authenticated or lacks permission. Run \`gh auth login\` (and make sure the account can read pull requests), then try again.\n${message}`,
     );
   }
 
@@ -139,9 +176,14 @@ function runGhGraphql(query, variables, runGh) {
 
   if (payload?.errors?.length) {
     const message = payload.errors.map((e) => e.message || String(e)).join('; ');
+    if (isRateLimitError(message)) {
+      throw new Error(
+        `GitHub API rate limit hit. Wait a bit and try again, or check \`gh auth status\` for the active account.\n${message}`,
+      );
+    }
     if (isAuthError(message)) {
       throw new Error(
-        `GitHub CLI is not authenticated or lacks access. Run \`gh auth login\` and try again.\n${message}`,
+        `GitHub CLI is not authenticated or lacks permission. Run \`gh auth login\` (and make sure the account can read pull requests), then try again.\n${message}`,
       );
     }
     throw new Error(`GitHub GraphQL error: ${message}`);
@@ -157,10 +199,12 @@ function defaultRunGh(args) {
   });
 }
 
-export function fetchOpenPullRequests({ user, limit = DEFAULT_LIMIT, runGh = defaultRunGh } = {}) {
+export function fetchPullRequests({ user, limit = DEFAULT_LIMIT, state = 'open', runGh = defaultRunGh } = {}) {
   const maxItems = clampLimit(limit);
   const normalizedUser = typeof user === 'string' && user.trim() ? user.trim() : null;
-  const query = normalizedUser ? USER_QUERY : VIEWER_QUERY;
+  const states = resolveStates(state);
+  const statesLiteral = states.join(', ');
+  const query = normalizedUser ? buildUserQuery(statesLiteral) : buildViewerQuery(statesLiteral);
 
   const items = [];
   let cursor = null;
@@ -201,4 +245,8 @@ export function fetchOpenPullRequests({ user, limit = DEFAULT_LIMIT, runGh = def
   }
 
   return items.slice(0, maxItems);
+}
+
+export function fetchOpenPullRequests(options = {}) {
+  return fetchPullRequests({ ...options, state: 'open' });
 }

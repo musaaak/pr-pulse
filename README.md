@@ -2,19 +2,20 @@
 
 Fast, zero-dependency GitHub PR triage CLI powered by `gh`.
 
-`pr-pulse` fetches your open pull requests, classifies what is actually blocking each one, and prints a priority-sorted table (or JSON) so you know what to do next.
+`pr-pulse` fetches your pull requests, classifies what is actually blocking each one, and prints a priority-sorted table (or JSON) so you know what to do next.
 
 ## What it solves
 
 - **Review requested / changes requested** → address feedback first
 - **Merge conflicts** → rebase
-- **Real CI failures** → inspect failing checks
+- **Real CI failures** → inspect the named failing checks
 - **Approved** → ready to merge
 - **Pending CI** → wait
-- **Fork deploy/auth noise** (e.g. Vercel "Authorization required to deploy") → ignore, not a real blocker
+- **Fork deploy/auth noise** (e.g. Vercel / Cloudflare Pages "Authorization required") → ignore, not a real blocker
 - **Draft / ready** → finish or wait for review
+- **Merged / closed** (with `--state`) → quick audit of recent outcomes
 
-Zero runtime dependencies. Pure Node.js ESM. Uses your existing `gh` authentication.
+Zero runtime dependencies. Zero dev dependencies. Pure Node.js ESM. Uses your existing `gh` authentication.
 
 ## Requirements
 
@@ -25,9 +26,9 @@ Zero runtime dependencies. Pure Node.js ESM. Uses your existing `gh` authenticat
 gh auth login
 ```
 
-## Quick start
+## Install / run
 
-Run directly from the repo:
+From source:
 
 ```bash
 node bin/pr-pulse.mjs
@@ -38,6 +39,12 @@ Or link it locally:
 ```bash
 npm link
 pr-pulse
+```
+
+When published to npm:
+
+```bash
+npm install -g pr-pulse
 ```
 
 ## Example output
@@ -52,15 +59,20 @@ APPROVED           acme/api#130 Bump deps                  4 pass            Rea
 READY              acme/docs#12 Clarify setup               no checks         Waiting for review
 ```
 
+When CI fails, `NEXT ACTION` names the failing checks (for example: `Fix failing: test (ubuntu), lint (+1 more)`).
+
 ## CLI options
 
 | Option | Description |
 |---|---|
 | `-u, --user <login>` | GitHub user/login to inspect (default: authenticated `gh` viewer) |
 | `-r, --repo <text>` | Filter by repository substring (case-insensitive), e.g. `sentinel-lint` or `owner/repo` |
-| `--only <filter>` | Show only: `blocking`, `changes`, `conflicts`, `ci`, `approved`, `ready`, `draft`, `pending`, `auth` |
-| `-l, --limit <n>` | Max open PRs to fetch (default: `100`, max: `500`) |
+| `-s, --state <state>` | PR state: `open`, `closed`, `merged`, `all` (default: `open`) |
+| `--only <filter>` | Show only: `blocking`, `changes`, `conflicts`, `ci`, `approved`, `ready`, `draft`, `pending`, `auth`, `merged`, `closed` |
+| `-l, --limit <n>` | Max PRs to fetch (default: `100`, max: `500`) |
 | `--json` | Output JSON (`{ "summary": ..., "items": [...] }`) |
+| `--summary-only` | Print only the summary line (great for quick checks / status bars) |
+| `--urls` | Show each PR URL under its row |
 | `--no-color` | Disable ANSI colors (also respected: `NO_COLOR` env var) |
 | `-h, --help` | Show help |
 | `-v, --version` | Show version |
@@ -73,12 +85,14 @@ READY              acme/docs#12 Clarify setup               no checks         Wa
 |---:|---|---|---|
 | 1 | `CHANGES_REQUESTED` | Review requested changes | Address review feedback and push |
 | 2 | `CONFLICTING` | Merge conflict with base branch | Rebase onto base branch |
-| 3 | `CI_FAIL` | Real CI failure(s) | Inspect failing CI check(s) |
+| 3 | `CI_FAIL` | Real CI failure(s) | Fix the named failing check(s) |
 | 4 | `APPROVED` | Approved, no blocking checks | Ready — waiting for merge |
 | 5 | `CI_PENDING` | Checks still running | Wait for CI checks |
-| 6 | `CI_AUTH` | Only fork/deploy auth noise failed (e.g. Vercel auth) | Ignore fork deploy auth notice |
+| 6 | `CI_AUTH` | Only fork/deploy auth noise failed (e.g. Vercel/Cloudflare auth) | Ignore fork deploy auth notice |
 | 7 | `DRAFT` | Draft PR | Finish draft and mark ready |
 | 8 | `READY` | Green/no checks, no review block | Waiting for review |
+| 9 | `MERGED` | PR merged (`--state merged/all`) | Merged |
+| 10 | `CLOSED` | PR closed without merge (`--state closed/all`) | Closed without merge |
 
 `blocking` filter/count includes: `CHANGES_REQUESTED`, `CONFLICTING`, `CI_FAIL`.
 
@@ -87,6 +101,7 @@ READY              acme/docs#12 Clarify setup               no checks         Wa
 ```bash
 pr-pulse --json
 pr-pulse --user octocat --only blocking --json
+pr-pulse --state merged --summary-only
 ```
 
 Returns pretty-printed JSON:
@@ -96,16 +111,24 @@ Returns pretty-printed JSON:
   "summary": {
     "total": 1,
     "blocking": 1,
-    "byStatus": { "CHANGES_REQUESTED": 1, "...": 0 }
+    "byStatus": { "CI_FAIL": 1, "...": 0 }
   },
   "items": [
     {
       "repo": "owner/repo",
       "number": 123,
-      "status": "CHANGES_REQUESTED",
+      "status": "CI_FAIL",
       "isBlocking": true,
-      "nextAction": "Address review feedback and push",
-      "checks": { "total": 2, "passed": 2, "failed": 0, "authFailed": 0, "pending": 0 }
+      "nextAction": "Fix failing: test (ubuntu), lint (+1 more)",
+      "checks": {
+        "total": 5,
+        "passed": 3,
+        "failed": 2,
+        "authFailed": 0,
+        "pending": 0,
+        "failedNames": ["test (ubuntu)", "lint", "typecheck"],
+        "authNames": []
+      }
     }
   ]
 }
@@ -115,9 +138,15 @@ Returns pretty-printed JSON:
 
 ```bash
 npm test
+npm run smoke:pack
 ```
 
-Uses the built-in Node test runner (`node --test`) with zero dev dependencies.
+- `npm test` uses the built-in Node test runner (`node --test`) with zero dev dependencies.
+- `npm run smoke:pack` packs the tarball, installs it into a clean temp project, and verifies the installed CLI (`--version`, `--help`).
+
+## Contributing
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## License
 

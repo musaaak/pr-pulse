@@ -7,6 +7,8 @@ export const STATUS_ORDER = [
   'CI_AUTH',
   'DRAFT',
   'READY',
+  'MERGED',
+  'CLOSED',
 ];
 
 export const BLOCKING_STATUSES = new Set([
@@ -44,6 +46,7 @@ function includesAuthNoise(text) {
   if (text.includes('authorization required to deploy')) return true;
   if (text.includes('vercel') && text.includes('authoriz')) return true;
   if (text.includes('netlify') && text.includes('authoriz')) return true;
+  if (text.includes('cloudflare') && (text.includes('authoriz') || text.includes('approval required'))) return true;
   return false;
 }
 
@@ -110,12 +113,16 @@ function normalizeCheck(node) {
   return null;
 }
 
+function getCheckName(check) {
+  return check.name || check.context || 'unnamed check';
+}
+
 function summarizeChecks(rollup) {
   const nodes = rollup?.contexts?.nodes;
   const list = Array.isArray(nodes) ? nodes : [];
   const checks = { total: 0, passed: 0, failed: 0, authFailed: 0, pending: 0 };
-  let realFailures = 0;
-  let authFailures = 0;
+  const failedChecks = [];
+  const authFailedChecks = [];
 
   for (const node of list) {
     const normalized = normalizeCheck(node);
@@ -129,44 +136,29 @@ function summarizeChecks(rollup) {
     if (normalized.kind === 'failure') {
       checks.failed += 1;
       if (isAuthOnlyFailure(normalized)) {
-        authFailures += 1;
         checks.authFailed += 1;
+        authFailedChecks.push(getCheckName(normalized));
       } else {
-        realFailures += 1;
+        failedChecks.push(getCheckName(normalized));
       }
       continue;
     }
     checks.passed += 1;
   }
 
-  return { checks, realFailures, authFailures };
+  return { checks, failedChecks, authFailedChecks };
 }
 
 function pluralize(count, singular, plural = `${singular}s`) {
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
-function formatCheckNameList(failures, limit = 2) {
-  const names = failures
-    .map((check) => check.name || check.context || 'unnamed check')
-    .filter(Boolean);
-  if (names.length === 0) return '';
+function formatNameList(names, limit = 2) {
+  if (!Array.isArray(names) || names.length === 0) return '';
   const shown = names.slice(0, limit);
   const rest = names.length - shown.length;
   const base = shown.join(', ');
-  return rest > 0 ? `${base} +${rest} more` : base;
-}
-
-function collectRealFailureNames(rollup) {
-  const nodes = rollup?.contexts?.nodes;
-  const list = Array.isArray(nodes) ? nodes : [];
-  const failures = [];
-  for (const node of list) {
-    const normalized = normalizeCheck(node);
-    if (!normalized || normalized.kind !== 'failure') continue;
-    if (!isAuthOnlyFailure(normalized)) failures.push(normalized);
-  }
-  return failures;
+  return rest > 0 ? `${base} (+${rest} more)` : base;
 }
 
 export function classifyPullRequest(pr) {
@@ -182,14 +174,25 @@ export function classifyPullRequest(pr) {
   const isDraft = Boolean(pr.isDraft);
   const mergeable = pr.mergeable ?? 'UNKNOWN';
   const reviewDecision = pr.reviewDecision ?? null;
+  const state = String(pr.state ?? '').toUpperCase();
 
-  const { checks, realFailures, authFailures } = summarizeChecks(pr.statusCheckRollup);
+  const { checks, failedChecks, authFailedChecks } = summarizeChecks(pr.statusCheckRollup);
+  const realFailures = failedChecks.length;
+  const authFailures = authFailedChecks.length;
 
   let status;
   let reason;
   let nextAction;
 
-  if (reviewDecision === 'CHANGES_REQUESTED') {
+  if (state === 'MERGED') {
+    status = 'MERGED';
+    reason = 'Pull request was merged.';
+    nextAction = 'Merged';
+  } else if (state === 'CLOSED') {
+    status = 'CLOSED';
+    reason = 'Pull request was closed without merge.';
+    nextAction = 'Closed without merge';
+  } else if (reviewDecision === 'CHANGES_REQUESTED') {
     status = 'CHANGES_REQUESTED';
     reason = 'Review requested changes.';
     nextAction = 'Address review feedback and push';
@@ -199,11 +202,13 @@ export function classifyPullRequest(pr) {
     nextAction = 'Rebase onto base branch';
   } else if (realFailures > 0) {
     status = 'CI_FAIL';
-    const names = formatCheckNameList(collectRealFailureNames(pr.statusCheckRollup));
+    const names = formatNameList(failedChecks, 2);
     reason = names
       ? `${pluralize(realFailures, 'failing check')}: ${names}.`
       : `${pluralize(realFailures, 'failing check')}.`;
-    nextAction = 'Inspect failing CI check(s)';
+    nextAction = names
+      ? `Fix failing: ${names}`
+      : 'Inspect failing CI check(s)';
   } else if (reviewDecision === 'APPROVED') {
     status = 'APPROVED';
     reason = 'Approved and no blocking checks detected.';
@@ -236,12 +241,17 @@ export function classifyPullRequest(pr) {
     title,
     url,
     updatedAt,
+    state: state || 'OPEN',
     status,
     priority,
     isBlocking: BLOCKING_STATUSES.has(status),
     reason,
     nextAction,
-    checks,
+    checks: {
+      ...checks,
+      failedNames: [...failedChecks],
+      authNames: [...authFailedChecks],
+    },
   };
 }
 

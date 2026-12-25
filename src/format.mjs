@@ -7,6 +7,8 @@ const STATUS_COLORS = {
   CI_AUTH: '\u001b[36m', // cyan
   DRAFT: '\u001b[90m', // gray
   READY: '\u001b[34m', // blue
+  MERGED: '\u001b[35m', // magenta
+  CLOSED: '\u001b[90m', // gray
 };
 
 const RESET = '\u001b[0m';
@@ -63,7 +65,41 @@ function pluralize(count, singular, plural = `${singular}s`) {
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
-function formatSummaryLine(summary, colorEnabled) {
+function normalizeStateLabel(stateLabel) {
+  const value = String(stateLabel ?? 'open').trim().toLowerCase();
+  if (value === 'merged' || value === 'closed' || value === 'all' || value === 'open') return value;
+  return 'open';
+}
+
+function subjectLabel(stateLabel, total) {
+  switch (normalizeStateLabel(stateLabel)) {
+    case 'merged':
+      return pluralize(total, 'merged PR');
+    case 'closed':
+      return pluralize(total, 'closed PR');
+    case 'all':
+      return pluralize(total, 'pull request');
+    case 'open':
+    default:
+      return pluralize(total, 'open PR');
+  }
+}
+
+function emptyStateMessage(stateLabel) {
+  switch (normalizeStateLabel(stateLabel)) {
+    case 'merged':
+      return 'No merged pull requests found.';
+    case 'closed':
+      return 'No closed pull requests found.';
+    case 'all':
+      return 'No matching pull requests found.';
+    case 'open':
+    default:
+      return 'No open pull requests found.';
+  }
+}
+
+function formatSummaryLine(summary, colorEnabled, stateLabel = 'open') {
   const total = summary?.total ?? 0;
   const byStatus = summary?.byStatus ?? {};
   const blocking = summary?.blocking ?? 0;
@@ -72,6 +108,9 @@ function formatSummaryLine(summary, colorEnabled) {
   const draft = byStatus.DRAFT ?? 0;
   const pending = byStatus.CI_PENDING ?? 0;
   const auth = byStatus.CI_AUTH ?? 0;
+  const merged = byStatus.MERGED ?? 0;
+  const closed = byStatus.CLOSED ?? 0;
+  const normalizedState = normalizeStateLabel(stateLabel);
 
   const parts = [];
   parts.push(`${blocking} blocking`);
@@ -80,22 +119,29 @@ function formatSummaryLine(summary, colorEnabled) {
   if (auth > 0) parts.push(`${auth} auth-only`);
   if (draft > 0) parts.push(`${draft} draft`);
   if (ready > 0) parts.push(`${ready} waiting`);
+  if (merged > 0 && normalizedState !== 'merged') parts.push(`${merged} merged`);
+  if (closed > 0 && normalizedState !== 'closed') parts.push(`${closed} closed`);
 
-  const headline = `pr-pulse: ${pluralize(total, 'open PR')}`;
+  const headline = `pr-pulse: ${subjectLabel(normalizedState, total)}`;
   const detail = parts.length > 0 ? ` (${parts.join(', ')})` : '';
   return paint(headline + detail, BOLD, colorEnabled);
 }
 
-export function formatTable(items, summary, { color = true } = {}) {
+export function formatSummary(summary, { color = true, stateLabel = 'open' } = {}) {
+  const colorEnabled = useColor(color);
+  return formatSummaryLine(summary ?? { total: 0, blocking: 0, byStatus: {} }, colorEnabled, stateLabel);
+}
+
+export function formatTable(items, summary, { color = true, urls = false, stateLabel = 'open' } = {}) {
   const colorEnabled = useColor(color);
   const list = Array.isArray(items) ? items : [];
   const safeSummary = summary ?? { total: list.length, blocking: 0, byStatus: {} };
 
   const lines = [];
-  lines.push(formatSummaryLine(safeSummary, colorEnabled));
+  lines.push(formatSummaryLine(safeSummary, colorEnabled, stateLabel));
 
   if (list.length === 0) {
-    lines.push('No open pull requests found.');
+    lines.push(emptyStateMessage(stateLabel));
     return lines.join('\n');
   }
 
@@ -111,6 +157,7 @@ export function formatTable(items, summary, { color = true } = {}) {
     pr: formatPrCell(item, 72),
     checks: formatChecksCell(item.checks),
     nextAction: truncate(item.nextAction || '', 44),
+    url: item.url || '',
     raw: item,
   }));
 
@@ -152,6 +199,9 @@ export function formatTable(items, summary, { color = true } = {}) {
       padEnd(row.nextAction, widths.nextAction),
     ].join('  ');
     lines.push(line);
+    if (urls && row.url) {
+      lines.push(`    ${row.url}`);
+    }
   }
 
   return lines.join('\n');

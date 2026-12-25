@@ -42,6 +42,8 @@ test('STATUS_ORDER has the expected priority sequence', () => {
     'CI_AUTH',
     'DRAFT',
     'READY',
+    'MERGED',
+    'CLOSED',
   ]);
 });
 
@@ -55,7 +57,7 @@ test('isAuthOnlyFailure detects Vercel auth notice', () => {
     true,
   );
   assert.equal(
-    isAuthOnlyFailure({ kind: 'failure', name: 'Vercel – my-app', description: '' }),
+    isAuthOnlyFailure({ kind: 'failure', name: 'Vercel — my-app', description: '' }),
     false,
   );
   assert.equal(
@@ -64,10 +66,22 @@ test('isAuthOnlyFailure detects Vercel auth notice', () => {
   );
 });
 
-test('isAuthOnlyFailure detects netlify auth noise and ignores real failures', () => {
+test('isAuthOnlyFailure detects netlify and cloudflare auth noise and ignores real failures', () => {
   assert.equal(
     isAuthOnlyFailure({ kind: 'failure', name: 'netlify deploy', description: 'Authorization required' }),
     true,
+  );
+  assert.equal(
+    isAuthOnlyFailure({ kind: 'failure', name: 'Cloudflare Pages', description: 'Authorization required to deploy' }),
+    true,
+  );
+  assert.equal(
+    isAuthOnlyFailure({ kind: 'failure', name: 'Cloudflare Pages', description: 'Approval required before build can continue' }),
+    true,
+  );
+  assert.equal(
+    isAuthOnlyFailure({ kind: 'failure', name: 'Cloudflare Pages', description: 'Build failed: npm ERR!' }),
+    false,
   );
   assert.equal(
     isAuthOnlyFailure({ kind: 'failure', name: 'build', description: 'Unit tests failed' }),
@@ -75,6 +89,31 @@ test('isAuthOnlyFailure detects netlify auth noise and ignores real failures', (
   );
   assert.equal(isAuthOnlyFailure({ kind: 'passed', name: 'Vercel', description: 'Authorization required to deploy' }), false);
   assert.equal(isAuthOnlyFailure(null), false);
+});
+
+test('classifies MERGED PRs as non-blocking', () => {
+  const item = classifyPullRequest(makePr({ state: 'MERGED', reviewDecision: 'CHANGES_REQUESTED' }));
+  assert.equal(item.status, 'MERGED');
+  assert.equal(item.priority, 9);
+  assert.equal(item.isBlocking, false);
+  assert.equal(item.nextAction, 'Merged');
+  assert.match(item.reason, /merged/i);
+});
+
+test('classifies CLOSED PRs as non-blocking', () => {
+  const item = classifyPullRequest(makePr({ state: 'CLOSED', mergeable: 'CONFLICTING' }));
+  assert.equal(item.status, 'CLOSED');
+  assert.equal(item.priority, 10);
+  assert.equal(item.isBlocking, false);
+  assert.equal(item.nextAction, 'Closed without merge');
+  assert.match(item.reason, /closed/i);
+});
+
+test('omitted or OPEN state preserves existing open-state classification', () => {
+  const omitted = classifyPullRequest(makePr({ reviewDecision: 'APPROVED' }));
+  assert.equal(omitted.status, 'APPROVED');
+  const open = classifyPullRequest(makePr({ state: 'OPEN', reviewDecision: 'APPROVED' }));
+  assert.equal(open.status, 'APPROVED');
 });
 
 test('classifies CHANGES_REQUESTED', () => {
@@ -93,7 +132,7 @@ test('classifies CONFLICTING', () => {
   assert.match(item.nextAction, /Rebase/);
 });
 
-test('classifies CI_FAIL for real CheckRun failure', () => {
+test('classifies CI_FAIL for real CheckRun failure and names the failing check', () => {
   const item = classifyPullRequest(makePr({
     statusCheckRollup: {
       contexts: {
@@ -109,7 +148,46 @@ test('classifies CI_FAIL for real CheckRun failure', () => {
   assert.equal(item.isBlocking, true);
   assert.equal(item.checks.failed, 1);
   assert.equal(item.checks.passed, 1);
+  assert.deepEqual(item.checks.failedNames, ['build']);
+  assert.deepEqual(item.checks.authNames, []);
   assert.match(item.reason, /build/);
+  assert.equal(item.nextAction, 'Fix failing: build');
+});
+
+test('classifies CI_FAIL with two failing checks and names both', () => {
+  const item = classifyPullRequest(makePr({
+    statusCheckRollup: {
+      contexts: {
+        nodes: [
+          checkRun({ name: 'test (ubuntu)', conclusion: 'FAILURE' }),
+          checkRun({ name: 'lint', conclusion: 'FAILURE' }),
+        ],
+      },
+    },
+  }));
+  assert.equal(item.status, 'CI_FAIL');
+  assert.deepEqual(item.checks.failedNames, ['test (ubuntu)', 'lint']);
+  assert.equal(item.nextAction, 'Fix failing: test (ubuntu), lint');
+  assert.match(item.reason, /test \(ubuntu\), lint/);
+});
+
+test('classifies CI_FAIL with many failing checks and summarizes extras', () => {
+  const item = classifyPullRequest(makePr({
+    statusCheckRollup: {
+      contexts: {
+        nodes: [
+          checkRun({ name: 'a', conclusion: 'FAILURE' }),
+          checkRun({ name: 'b', conclusion: 'FAILURE' }),
+          checkRun({ name: 'c', conclusion: 'FAILURE' }),
+          checkRun({ name: 'd', conclusion: 'FAILURE' }),
+        ],
+      },
+    },
+  }));
+  assert.equal(item.status, 'CI_FAIL');
+  assert.deepEqual(item.checks.failedNames, ['a', 'b', 'c', 'd']);
+  assert.equal(item.nextAction, 'Fix failing: a, b (+2 more)');
+  assert.match(item.reason, /a, b \(\+2 more\)/);
 });
 
 test('classifies APPROVED', () => {
@@ -162,7 +240,25 @@ test('classifies CI_AUTH when only fork deploy auth noise fails', () => {
   assert.equal(item.checks.failed, 1);
   assert.equal(item.checks.authFailed, 1);
   assert.equal(item.checks.passed, 1);
+  assert.deepEqual(item.checks.authNames, ['Vercel']);
+  assert.deepEqual(item.checks.failedNames, []);
   assert.match(item.nextAction, /Ignore fork deploy auth notice/);
+});
+
+test('treats Cloudflare Pages fork-approval auth failures as CI_AUTH noise', () => {
+  const item = classifyPullRequest(makePr({
+    statusCheckRollup: {
+      contexts: {
+        nodes: [
+          statusContext({ context: 'Cloudflare Pages', state: 'FAILURE', description: 'Approval required: fork build awaiting authorization' }),
+          checkRun({ name: 'build', conclusion: 'SUCCESS' }),
+        ],
+      },
+    },
+  }));
+  assert.equal(item.status, 'CI_AUTH');
+  assert.equal(item.isBlocking, false);
+  assert.deepEqual(item.checks.authNames, ['Cloudflare Pages']);
 });
 
 test('classifies mixed auth + real failure as CI_FAIL (real failure wins)', () => {
@@ -180,8 +276,11 @@ test('classifies mixed auth + real failure as CI_FAIL (real failure wins)', () =
   assert.equal(item.isBlocking, true);
   assert.equal(item.checks.failed, 2);
   assert.equal(item.checks.authFailed, 1);
+  assert.deepEqual(item.checks.failedNames, ['unit-tests']);
+  assert.deepEqual(item.checks.authNames, ['Vercel']);
   assert.match(item.reason, /unit-tests/);
   assert.doesNotMatch(item.reason, /Vercel/);
+  assert.equal(item.nextAction, 'Fix failing: unit-tests');
 });
 
 test('classifies DRAFT', () => {
@@ -203,6 +302,8 @@ test('classifies READY when green/no checks and no blockers', () => {
   const noChecks = classifyPullRequest(makePr({ statusCheckRollup: null }));
   assert.equal(noChecks.status, 'READY');
   assert.equal(noChecks.checks.total, 0);
+  assert.deepEqual(noChecks.checks.failedNames, []);
+  assert.deepEqual(noChecks.checks.authNames, []);
 });
 
 test('handles StatusContext and CheckRun rollup together', () => {
@@ -219,7 +320,7 @@ test('handles StatusContext and CheckRun rollup together', () => {
   }));
   // pending takes precedence over "ready" but not over approved/conflict/fail/changes requested
   assert.equal(item.status, 'CI_PENDING');
-  assert.deepEqual(item.checks, { total: 3, passed: 2, failed: 0, authFailed: 0, pending: 1 });
+  assert.deepEqual(item.checks, { total: 3, passed: 2, failed: 0, authFailed: 0, pending: 1, failedNames: [], authNames: [] });
 });
 
 test('triagePullRequests sorts by priority then updatedAt desc', () => {
@@ -234,10 +335,12 @@ test('triagePullRequests sorts by priority then updatedAt desc', () => {
       updatedAt: '2023-01-01T00:00:00Z',
       statusCheckRollup: { contexts: { nodes: [checkRun({ name: 'build', conclusion: 'FAILURE' })] } },
     }),
+    makePr({ number: 6, title: 'merged', state: 'MERGED', updatedAt: '2026-03-01T00:00:00Z' }),
+    makePr({ number: 7, title: 'closed', state: 'CLOSED', updatedAt: '2026-03-02T00:00:00Z' }),
   ];
 
   const triaged = triagePullRequests(prs);
-  assert.deepEqual(triaged.map((p) => p.number), [4, 3, 5, 2, 1]);
+  assert.deepEqual(triaged.map((p) => p.number), [4, 3, 5, 2, 1, 6, 7]);
 });
 
 test('summarize returns counts by status plus total and blocking', () => {
@@ -247,10 +350,12 @@ test('summarize returns counts by status plus total and blocking', () => {
     makePr({ number: 3, statusCheckRollup: { contexts: { nodes: [checkRun({ name: 'x', conclusion: 'FAILURE' })] } } }),
     makePr({ number: 4, reviewDecision: 'APPROVED' }),
     makePr({ number: 5 }),
+    makePr({ number: 6, state: 'MERGED' }),
+    makePr({ number: 7, state: 'CLOSED' }),
   ]);
 
   const summary = summarize(items);
-  assert.equal(summary.total, 5);
+  assert.equal(summary.total, 7);
   assert.equal(summary.blocking, 3);
   assert.equal(summary.byStatus.CHANGES_REQUESTED, 1);
   assert.equal(summary.byStatus.CONFLICTING, 1);
@@ -258,6 +363,8 @@ test('summarize returns counts by status plus total and blocking', () => {
   assert.equal(summary.byStatus.APPROVED, 1);
   assert.equal(summary.byStatus.READY, 1);
   assert.equal(summary.byStatus.DRAFT, 0);
+  assert.equal(summary.byStatus.MERGED, 1);
+  assert.equal(summary.byStatus.CLOSED, 1);
 });
 
 test('summarize handles empty/non-array input', () => {
@@ -273,6 +380,8 @@ test('summarize handles empty/non-array input', () => {
       CI_AUTH: 0,
       DRAFT: 0,
       READY: 0,
+      MERGED: 0,
+      CLOSED: 0,
     },
   });
   assert.equal(summarize(null).total, 0);

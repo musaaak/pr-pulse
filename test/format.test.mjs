@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatTable, formatJson } from '../src/format.mjs';
+import { formatTable, formatJson, formatSummary } from '../src/format.mjs';
 
 function makeItem(overrides = {}) {
   return {
@@ -29,6 +29,8 @@ function makeSummary(items) {
     CI_AUTH: 0,
     DRAFT: 0,
     READY: 0,
+    MERGED: 0,
+    CLOSED: 0,
   };
   let blocking = 0;
   for (const item of items) {
@@ -40,7 +42,7 @@ function makeSummary(items) {
 
 test('formatTable renders aligned table with no color', () => {
   const items = [
-    makeItem({ status: 'CI_FAIL', isBlocking: true, nextAction: 'Inspect failing CI check(s)', checks: { total: 2, passed: 1, failed: 1, authFailed: 0, pending: 0 } }),
+    makeItem({ status: 'CI_FAIL', isBlocking: true, nextAction: 'Fix failing: build', checks: { total: 2, passed: 1, failed: 1, authFailed: 0, pending: 0 } }),
     makeItem({ repo: 'owner/other', number: 7, title: 'Small fix', status: 'READY' }),
   ];
   const out = formatTable(items, makeSummary(items), { color: false });
@@ -88,6 +90,46 @@ test('formatTable shows empty state', () => {
   const out = formatTable([], { total: 0, blocking: 0, byStatus: {} }, { color: false });
   assert.match(out, /pr-pulse: 0 open PRs/);
   assert.match(out, /No open pull requests found\./);
+});
+
+test('formatTable renders URLs under each row when urls is true', () => {
+  const items = [
+    makeItem({ number: 1, url: 'https://github.com/owner/repo/pull/1' }),
+    makeItem({ number: 2, title: 'Other', url: 'https://github.com/owner/repo/pull/2' }),
+  ];
+  const out = formatTable(items, makeSummary(items), { color: false, urls: true });
+  const lines = out.split('\n');
+  assert.ok(lines.includes('    https://github.com/owner/repo/pull/1'));
+  assert.ok(lines.includes('    https://github.com/owner/repo/pull/2'));
+  const rowIndex = lines.findIndex((l) => l.includes('owner/repo#1'));
+  const urlIndex = lines.findIndex((l) => l === '    https://github.com/owner/repo/pull/1');
+  assert.equal(urlIndex, rowIndex + 1);
+});
+
+test('formatSummary returns state-aware summary line', () => {
+  const summary = makeSummary([
+    makeItem({ status: 'MERGED', isBlocking: false }),
+    makeItem({ number: 2, status: 'MERGED', isBlocking: false }),
+  ]);
+  const merged = formatSummary(summary, { color: false, stateLabel: 'merged' });
+  assert.equal(merged, 'pr-pulse: 2 merged PRs (0 blocking)');
+
+  const open = formatSummary({ total: 0, blocking: 0, byStatus: {} }, { color: false, stateLabel: 'open' });
+  assert.equal(open, 'pr-pulse: 0 open PRs (0 blocking)');
+});
+
+test('formatTable uses state-aware labels and empty messages', () => {
+  const mergedOut = formatTable([], { total: 0, blocking: 0, byStatus: {} }, { color: false, stateLabel: 'merged' });
+  assert.match(mergedOut, /pr-pulse: 0 merged PRs/);
+  assert.match(mergedOut, /No merged pull requests found\./);
+
+  const closedOut = formatTable([], { total: 0, blocking: 0, byStatus: {} }, { color: false, stateLabel: 'closed' });
+  assert.match(closedOut, /pr-pulse: 0 closed PRs/);
+  assert.match(closedOut, /No closed pull requests found\./);
+
+  const allOut = formatTable([], { total: 0, blocking: 0, byStatus: {} }, { color: false, stateLabel: 'all' });
+  assert.match(allOut, /pr-pulse: 0 pull requests/);
+  assert.match(allOut, /No matching pull requests found\./);
 });
 
 test('formatJson returns pretty-printed JSON with summary and items', () => {
