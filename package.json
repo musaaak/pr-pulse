@@ -1,0 +1,35 @@
+{
+  "name": "pr-pulse",
+  "version": "0.1.0",
+  "description": "Fast, zero-dependency GitHub PR triage CLI powered by gh",
+  "type": "module",
+  "bin": {
+    "pr-pulse": "./bin/pr-pulse.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node bin/pr-pulse.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "github",
+    "pull-request",
+    "pr",
+    "cli",
+    "triage",
+    "gh"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/musaaak/pr-pulse.git"
+  }
+}
